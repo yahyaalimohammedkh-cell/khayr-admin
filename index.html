@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>خير بيان — لوحة الإدارة</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap">
+<style>
+:root{--em:#0F4C3A;--iv:#FAF7F0;--gold:#C9A961;--ink:#1B2B26;--mut:#5B6B64;--line:#E7E1D2;--bad:#B3261E;--ok:#1E7A4D}
+*{box-sizing:border-box}
+body{margin:0;background:var(--iv);color:var(--ink);font-family:'IBM Plex Sans Arabic',Tajawal,sans-serif;line-height:1.7}
+header{background:var(--em);color:#FAF7F0;padding:14px 16px;display:flex;align-items:center;gap:12px}
+header h1{margin:0;font-size:18px;flex:1}
+main{max-width:760px;margin:0 auto;padding:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+label{display:block;font-weight:600;margin:10px 0 4px;font-size:14px}
+input,select,textarea{width:100%;min-height:44px;border:1px solid #D9D2C0;border-radius:12px;padding:10px 12px;font:inherit;background:#fff;color:var(--ink)}
+textarea{min-height:90px}
+button{min-height:44px;border:0;border-radius:12px;padding:0 16px;font:inherit;font-weight:700;cursor:pointer;background:var(--em);color:#FAF7F0}
+button.alt{background:#fff;color:var(--em);border:1px solid var(--em)}
+button.gold{background:var(--gold);color:var(--ink)}
+button.bad{background:#fff;color:var(--bad);border:1px solid var(--bad)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{flex:1}
+.chip{display:inline-block;font-size:12px;font-weight:600;border-radius:8px;padding:2px 10px;background:#EFE9DA;margin-inline-end:6px}
+.chip.ok{background:#DDEFE5;color:var(--ok)}
+.muted{color:var(--mut);font-size:14px}
+#toast{position:fixed;bottom:16px;inset-inline:16px;max-width:600px;margin:auto;background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;display:none;z-index:9}
+#toast.err{background:var(--bad)}
+</style>
+</head>
+<body>
+<header><h1>خير بيان — لوحة الإدارة</h1><button id="out" class="alt" hidden>خروج</button></header>
+<main id="app"></main>
+<div id="toast" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/dist/umd/supabase.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+function el(t, a = {}, ...k) {
+  const e = document.createElement(t);
+  for (const [x, y] of Object.entries(a)) {
+    if (x === 'class') e.className = y;
+    else if (x.startsWith('on')) e.addEventListener(x.slice(2), y);
+    else e.setAttribute(x, y);
+  }
+  for (const c of k.flat()) e.append(c instanceof Node ? c : document.createTextNode(c ?? ''));
+  return e;
+}
+function toast(msg, err) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = err ? 'err' : ''; t.style.display = 'block';
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 5000);
+}
+function isSecretKey(k) {
+  if (k.startsWith('sb_secret_')) return true;
+  try { return JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role === 'service_role'; } catch { return false; }
+}
+const ENT = {
+  programs: { label: 'البرامج',
+    title: r => r.title, sub: r => r.slug + ' · ' + r.duration_days + ' يوماً', body: r => r.summary,
+    fields: [['slug', 'المعرّف (إنجليزي بلا مسافات)', 'text'], ['title', 'العنوان', 'text'], ['summary', 'الملخص', 'textarea'], ['duration_days', 'عدد الأيام', 'number']] },
+  religious_references: { label: 'المراجع الدينية',
+    title: r => r.source_name + ' · ' + r.source_ref, sub: r => r.kind + (r.grade ? ' · ' + r.grade : ''), body: r => r.text_ar,
+    fields: [['kind', 'النوع', 'select:quran,hadith,tafsir,dhikr'], ['source_name', 'اسم المصدر', 'text'], ['source_ref', 'رقم الآية أو الحديث', 'text'], ['grade', 'الدرجة', 'text'], ['text_ar', 'النص كما في المصدر', 'textarea'], ['license_note', 'ملاحظة الترخيص', 'text']] }
+};
+let sb, me, roles = new Set(), tab = 'programs';
+
+function setup() {
+  const app = $('#app'); app.replaceChildren();
+  const url = el('input', { dir: 'ltr', placeholder: 'https://xxxx.supabase.co' });
+  const key = el('input', { dir: 'ltr', placeholder: 'المفتاح العام (anon / publishable)' });
+  app.append(el('div', { class: 'card' },
+    el('h2', {}, 'إعداد الاتصال'),
+    el('p', { class: 'muted' }, 'الصق عنوان المشروع والمفتاح العام فقط من Settings ثم API. لا تلصق أبداً مفتاح service_role أو secret.'),
+    el('label', {}, 'عنوان المشروع'), url, el('label', {}, 'المفتاح العام'), key,
+    el('div', { class: 'row' }, el('button', { onclick: () => {
+      const u = url.value.trim(), k = key.value.trim();
+      if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(u)) return toast('عنوان المشروع غير صحيح', true);
+      if (!k) return toast('المفتاح فارغ', true);
+      if (isSecretKey(k)) return toast('هذا مفتاح سري! لن أقبله. استخدم المفتاح العام فقط', true);
+      localStorage.setItem('kb_cfg', JSON.stringify({ u: u.replace(/\/$/, ''), k }));
+      start();
+    } }, 'حفظ'))));
+}
+function login() {
+  const app = $('#app'); app.replaceChildren(); $('#out').hidden = true;
+  const em = el('input', { type: 'email', dir: 'ltr', autocomplete: 'username' });
+  const pw = el('input', { type: 'password', dir: 'ltr', autocomplete: 'current-password' });
+  app.append(el('div', { class: 'card' }, el('h2', {}, 'تسجيل الدخول'),
+    el('label', {}, 'البريد الإلكتروني'), em, el('label', {}, 'كلمة المرور'), pw,
+    el('div', { class: 'row' },
+      el('button', { onclick: async () => {
+        const { error } = await sb.auth.signInWithPassword({ email: em.value.trim(), password: pw.value });
+        if (error) return toast('تعذّر الدخول: ' + error.message, true);
+        start();
+      } }, 'دخول'),
+      el('button', { class: 'alt', onclick: () => { localStorage.removeItem('kb_cfg'); location.reload(); } }, 'تغيير الإعداد'))));
+}
+async function start() {
+  const cfg = JSON.parse(localStorage.getItem('kb_cfg') || 'null');
+  if (!cfg) return setup();
+  sb = sb || window.supabase.createClient(cfg.u, cfg.k);
+  const { data } = await sb.auth.getSession();
+  if (!data.session) return login();
+  me = data.session.user;
+  const r = await sb.from('user_roles').select('role').eq('user_id', me.id);
+  if (r.error) return toast('تعذّر قراءة الصلاحيات: ' + r.error.message, true);
+  roles = new Set(r.data.map(x => x.role));
+  const staff = ['editor', 'content_reviewer', 'sharia_reviewer', 'super_admin'].some(x => roles.has(x));
+  const out = $('#out'); out.hidden = false;
+  out.onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  if (!staff) { $('#app').replaceChildren(el('div', { class: 'card' }, 'هذا الحساب لا يملك صلاحية إدارية.')); return; }
+  render();
+}
+function render() {
+  const app = $('#app'); app.replaceChildren();
+  app.append(el('p', { class: 'muted' }, 'الأدوار: ' + [...roles].join('، ')));
+  app.append(el('div', { class: 'tabs' }, ...Object.entries(ENT).map(([k, v]) =>
+    el('button', { class: k === tab ? '' : 'alt', onclick: () => { tab = k; render(); } }, v.label))));
+  const box = el('div'); app.append(box);
+  if (roles.has('editor') || roles.has('super_admin')) box.append(createForm());
+  list(box);
+}
+function createForm() {
+  const cfg = ENT[tab], inputs = {};
+  const wrap = el('div', { class: 'card' }, el('h3', {}, 'إضافة جديد (مسودة)'));
+  for (const [name, label, type] of cfg.fields) {
+    let i;
+    if (type.startsWith('select:')) i = el('select', {}, ...type.slice(7).split(',').map(o => el('option', { value: o }, o)));
+    else if (type === 'textarea') i = el('textarea');
+    else i = el('input', { type });
+    inputs[name] = i; wrap.append(el('label', {}, label), i);
+  }
+  wrap.append(el('div', { class: 'row' }, el('button', { onclick: async () => {
+    const row = {};
+    for (const [name, , type] of cfg.fields) { const v = inputs[name].value.trim(); if (v !== '') row[name] = type === 'number' ? Number(v) : v; }
+    const { error } = await sb.from(tab).insert(row);
+    if (error) return toast('تعذّر الحفظ: ' + error.message, true);
+    toast('تم الحفظ كمسودة'); render();
+  } }, 'حفظ كمسودة')));
+  return wrap;
+}
+async function list(box) {
+  const cfg = ENT[tab];
+  const rows = await sb.from(tab).select('*').order('updated_at', { ascending: false });
+  if (rows.error) return box.append(el('div', { class: 'card' }, 'خطأ: ' + rows.error.message));
+  const revs = await sb.from('content_reviews').select('*').eq('entity_type', tab);
+  const reviews = revs.data || [];
+  if (!rows.data.length) box.append(el('p', { class: 'muted' }, 'لا يوجد محتوى بعد.'));
+  for (const r of rows.data) {
+    const valid = st => reviews.some(x => x.entity_id === r.id && x.stage === st && x.decision === 'approve' && new Date(x.decided_at) >= new Date(r.updated_at));
+    const last = reviews.filter(x => x.entity_id === r.id && x.decision === 'return').sort((a, b) => b.decided_at.localeCompare(a.decided_at))[0];
+    const card = el('div', { class: 'card' },
+      el('div', {}, el('span', { class: 'chip ' + (r.state === 'published' ? 'ok' : '') }, r.state === 'published' ? 'منشور' : 'مسودة'),
+        el('span', { class: 'chip ' + (valid('content') ? 'ok' : '') }, valid('content') ? 'اعتماد المحتوى ✓' : 'بانتظار مراجعة المحتوى'),
+        el('span', { class: 'chip ' + (valid('sharia') ? 'ok' : '') }, valid('sharia') ? 'الاعتماد الشرعي ✓' : 'بانتظار المراجعة الشرعية')),
+      el('h3', {}, cfg.title(r)), el('div', { class: 'muted' }, cfg.sub(r)), el('p', {}, cfg.body(r) || ''));
+    if (last && last.comment) card.append(el('p', { class: 'muted' }, 'آخر ملاحظة إرجاع: ' + last.comment));
+    const act = el('div', { class: 'row' });
+    const review = (stage, decision) => async () => {
+      let comment = null;
+      if (decision === 'return') { comment = prompt('سبب الإرجاع:'); if (!comment) return; }
+      const { error } = await sb.from('content_reviews').insert({ entity_type: tab, entity_id: r.id, stage, reviewer_id: me.id, decision, comment });
+      if (error) return toast('تعذّر التسجيل: ' + error.message, true);
+      toast('تم التسجيل'); render();
+    };
+    if (r.state !== 'published') {
+      if (roles.has('content_reviewer')) act.append(el('button', { class: 'alt', onclick: review('content', 'approve') }, 'اعتماد المحتوى'), el('button', { class: 'bad', onclick: review('content', 'return') }, 'إرجاع (محتوى)'));
+      if (roles.has('sharia_reviewer')) act.append(el('button', { class: 'gold', onclick: review('sharia', 'approve') }, 'اعتماد شرعي'), el('button', { class: 'bad', onclick: review('sharia', 'return') }, 'إرجاع (شرعي)'));
+      if (roles.has('editor') || roles.has('super_admin')) act.append(el('button', { onclick: async () => {
+        const { error } = await sb.from(tab).update({ state: 'published' }).eq('id', r.id);
+        if (error) return toast('لا يمكن النشر: ' + error.message, true);
+        toast('تم النشر'); render();
+      } }, 'نشر'));
+    }
+    card.append(act); box.append(card);
+  }
+}
+start();
+</script>
+</body>
+</html>
